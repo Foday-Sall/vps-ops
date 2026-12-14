@@ -1,0 +1,23 @@
+name: Run on VPS
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Shell command to run on the VPS
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Run over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          COMMAND: ${{ inputs.command }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/key && chmod 600 ~/.ssh/key
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" "$COMMAND"

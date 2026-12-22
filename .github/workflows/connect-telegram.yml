@@ -1,0 +1,39 @@
+name: Connect Telegram bot
+on: workflow_dispatch
+permissions: {}
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          BOT_TOKEN: ${{ secrets.TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          [ -n "$BOT_TOKEN" ] || { echo "No TOKEN secret found."; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/key && chmod 600 ~/.ssh/key
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts
+          cat > connect.sh <<'EOF'
+          set -euo pipefail
+          read -r TOKEN
+          ENV_FILE=/etc/2rays.env
+          # curl reads the address from stdin so the token never shows in the process list
+          telegram() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TOKEN" "$1" | curl -fsS -K - "${@:2}"; }
+          telegram getMe >/dev/null || { echo "Telegram rejected the token."; exit 1; }
+          telegram deleteWebhook >/dev/null
+          # exactly one person must have written to the bot, so a stranger can never become owner
+          CHAT_ID=$(telegram getUpdates | node -e 'const u=JSON.parse(require("fs").readFileSync(0)).result; const ids=new Set(u.filter(x=>x.message&&x.message.chat.type==="private").map(x=>x.message.chat.id)); if(ids.size===1) console.log([...ids][0]); else console.error("chats found: "+ids.size)')
+          [ -n "$CHAT_ID" ] || { echo "Send /start to your bot, then run again."; exit 1; }
+          sed -i "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN=$TOKEN|; s|^TELEGRAM_CHAT_ID=.*|TELEGRAM_CHAT_ID=$CHAT_ID|" $ENV_FILE
+          systemctl restart 2rays
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:3000/health >/dev/null 2>&1 && break; sleep 2; done
+          DOMAIN=$(sed -n 's|^BETTER_AUTH_URL=https://||p' $ENV_FILE)
+          telegram setWebhook --data-urlencode "url=https://$DOMAIN/telegram/webhook" --data-urlencode "secret_token=$(sed -n 's/^TELEGRAM_WEBHOOK_SECRET=//p' $ENV_FILE)" >/dev/null
+          telegram sendMessage --data-urlencode "chat_id=$CHAT_ID" --data-urlencode "text=Connected. You are the owner. Send /status" >/dev/null
+          echo "Bot connected."
+          EOF
+          scp -q -i ~/.ssh/key -o BatchMode=yes connect.sh "$VPS_USER@$VPS_HOST:/tmp/connect.sh"
+          printf '%s\n' "$BOT_TOKEN" | ssh -i ~/.ssh/key -o BatchMode=yes "$VPS_USER@$VPS_HOST" 'sudo bash /tmp/connect.sh; code=$?; rm -f /tmp/connect.sh; exit $code'

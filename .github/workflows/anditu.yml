@@ -23,7 +23,19 @@ jobs:
           [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
           [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/key && chmod 600 ~/.ssh/key
+          # put a pasted key back into shape: a phone often loses its line breaks. Nothing from the key is printed
+          python3 - <<'PY'
+          import os, re, textwrap
+          raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
+          m = re.search(r"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(.*?)-----END \1-----", raw, re.S)
+          print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
+          if m and ":" not in m[2]:
+              body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))
+              raw = f"-----BEGIN {m[1]}-----\n{body}\n-----END {m[1]}-----"
+          open(os.path.expanduser("~/.ssh/key"), "w").write(raw + "\n")
+          PY
+          chmod 600 ~/.ssh/key
+          ssh-keygen -y -P "" -f ~/.ssh/key >/dev/null 2>&1 || { echo "ANDITU_SSH_KEY is not a usable private key. Paste the whole private key file, from the BEGIN line to the END line, with no passphrase."; exit 1; }
           ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           cat > remote.sh <<'EOF'
           set -euo pipefail

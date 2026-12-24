@@ -53,5 +53,8 @@ jobs:
           sudo docker ps --format '{{.Names}} {{.Status}}'
           curl -s localhost:8088/icons.js | grep -c "const TABS" || true
           "$HOME/.local/bin/claude" --version || claude --version
+          echo "--- recent trouble (service events only, never chat text)"
+          sudo journalctl -u anditu --since "4 hours ago" -o short-iso --no-pager | grep -oE "^[0-9T:+-]+|Started Anditu|Stopping Anditu|Main process exited.*|Scheduled restart|OutOfMemoryError|approval not given: [A-Za-z]+|turn failed: [A-Za-z.]+|gate error" | paste -sd' ' | grep -oE "[0-9T:+-]{19}[^ ]* (Started Anditu|Stopping Anditu|Main process exited[^0-9]*|Scheduled restart|OutOfMemoryError|approval not given: [A-Za-z]+|turn failed: [A-Za-z.]+|gate error)" | tail -30 || true
+          curl -s -o /dev/null -w "gate without secret answers %{http_code}\n" -X POST -H "Content-Type: application/json" -d "{}" localhost:8088/hook/pretool
           EOF
           ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

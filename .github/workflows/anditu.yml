@@ -27,7 +27,7 @@ jobs:
           python3 - <<'PY'
           import os, re, textwrap
           raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
-          m = re.search(r"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(.*?)-----END \1-----", raw, re.S)
+          m = re.search(r"-*BEGIN ([A-Z0-9 ]*PRIVATE KEY)-*(.*?)-*END \1-*", raw, re.S)
           print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
           if m and ":" not in m[2]:
               body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))

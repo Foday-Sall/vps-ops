@@ -1,0 +1,45 @@
+name: Anditu
+# Installs or updates Anditu on its own server, then checks it.
+# This repo's logs are public: nothing printed here may be a secret.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/anditu.yml]
+permissions: {}
+concurrency:
+  group: anditu
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install over SSH
+        env:
+          VPS_HOST: ${{ secrets.ANDITU_HOST }}
+          VPS_USER: ${{ secrets.ANDITU_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.ANDITU_SSH_KEY }}
+        run: |
+          [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
+          [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/key && chmod 600 ~/.ssh/key
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'EOF'
+          set -euo pipefail
+          # never touch the server that runs 2rays
+          if [ -e /etc/2rays.env ]; then echo "This is the 2rays server. Stopping."; exit 1; fi
+          . /etc/os-release
+          echo "Server: $PRETTY_NAME, $(nproc) CPUs, $(free -h | awk '/Mem/{print $2}') memory"
+          df -h / | tail -1
+          sudo -n true || { echo "This user cannot use sudo without a password."; exit 1; }
+          curl -fsSL https://raw.githubusercontent.com/Foday-Sall/anditu/main/scripts/install.sh -o /tmp/anditu-install.sh
+          bash /tmp/anditu-install.sh 2>&1 | sed -u 's/^Dashboard password:.*/Dashboard password: hidden, it is in \/opt\/anditu\/.env/'
+          echo "--- checks"
+          systemctl is-active anditu
+          curl -fsS localhost:8088/health; echo
+          sudo docker ps --format '{{.Names}} {{.Status}}'
+          curl -s localhost:8088/icons.js | grep -c "const TABS" || true
+          "$HOME/.local/bin/claude" --version || claude --version
+          EOF
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

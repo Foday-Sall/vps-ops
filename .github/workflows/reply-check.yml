@@ -1,0 +1,59 @@
+name: Reply timing check
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: anditu
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check reply timing, without any chat text
+        env:
+          VPS_HOST: ${{ secrets.ANDITU_HOST }}
+          VPS_USER: ${{ secrets.ANDITU_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.ANDITU_SSH_KEY }}
+        run: |
+          [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
+          [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
+          install -m 700 -d ~/.ssh
+          # put a pasted key back into shape: a phone often loses its line breaks. Nothing from the key is printed
+          python3 - <<'PY'
+          import os, re, textwrap
+          raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
+          m = re.search(r"-*BEGIN ([A-Z0-9 ]*PRIVATE KEY)-*(.*?)-*END \1-*", raw, re.S)
+          print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
+          if m and ":" not in m[2]:
+              body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))
+              raw = f"-----BEGIN {m[1]}-----\n{body}\n-----END {m[1]}-----"
+          open(os.path.expanduser("~/.ssh/key"), "w").write(raw + "\n")
+          PY
+          chmod 600 ~/.ssh/key
+          ssh-keygen -y -P "" -f ~/.ssh/key >/dev/null 2>&1 || { echo "ANDITU_SSH_KEY is not a usable private key. Paste the whole private key file, from the BEGIN line to the END line, with no passphrase."; exit 1; }
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'EOF'
+          cd /opt/anditu
+          echo "started: $(systemctl show anditu -p ActiveEnterTimestamp --value), now: $(date -u)"
+          sudo -n python3 - <<'P'
+          import sqlite3, glob, os, json, re
+          db = sqlite3.connect("file:data/anditu.db?mode=ro", uri=True)
+          print("=== last messages: time (UTC), who, direction. No text")
+          for r in db.execute("select ts, role, dir from messages order by id desc limit 16").fetchall()[::-1]: print(*r)
+          print("waiting in line now:", db.execute("select count(*) from queue where status='pending'").fetchone()[0])
+          print("=== commands Claude used lately: program names only")
+          files = sorted(glob.glob("/home/*/.claude/projects/*anditu*/*.jsonl"), key=os.path.getmtime)[-3:]
+          for f in files:
+              for line in open(f):
+                  m = json.loads(line)
+                  for c in (m.get("message") or {}).get("content") or []:
+                      if isinstance(c, dict) and c.get("type") == "tool_use":
+                          cmd = c.get("input", {}).get("command", "")
+                          shape = [w for w in re.findall(r"(?:^|[|;&]\s*)([a-z][a-z0-9_-]{1,15})\b", re.sub(r"'[^']*'|\"[^\"]*\"", "Q", cmd))]
+                          path = re.findall(r"\$ANDITU_URL(/[a-z/]+)", cmd)
+                          print(m.get("timestamp", "")[11:19], c["name"], " | ".join(shape[:6]), path[:1])
+          P
+          echo "=== problems logged"
+          sudo -n journalctl -u anditu --since "-2 hours" --no-pager -o short-iso | grep -E " (WARN|ERROR) " | sed -E "s/^(\S+).* (WARN|ERROR) .*: (approval not given|turn failed|send to|code not given|telegram poll failed|hint not sent)([^:]*): ?([A-Za-z.]+)?.*/\1 \2 \3 \5/" | cut -c1-90 | tail -15
+          EOF
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

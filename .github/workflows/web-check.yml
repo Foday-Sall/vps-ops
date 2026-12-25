@@ -1,0 +1,59 @@
+name: Web check
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: anditu
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check the web reader over SSH
+        env:
+          VPS_HOST: ${{ secrets.ANDITU_HOST }}
+          VPS_USER: ${{ secrets.ANDITU_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.ANDITU_SSH_KEY }}
+        run: |
+          [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
+          [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
+          install -m 700 -d ~/.ssh
+          # put a pasted key back into shape: a phone often loses its line breaks. Nothing from the key is printed
+          python3 - <<'PY'
+          import os, re, textwrap
+          raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
+          m = re.search(r"-*BEGIN ([A-Z0-9 ]*PRIVATE KEY)-*(.*?)-*END \1-*", raw, re.S)
+          print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
+          if m and ":" not in m[2]:
+              body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))
+              raw = f"-----BEGIN {m[1]}-----\n{body}\n-----END {m[1]}-----"
+          open(os.path.expanduser("~/.ssh/key"), "w").write(raw + "\n")
+          PY
+          chmod 600 ~/.ssh/key
+          ssh-keygen -y -P "" -f ~/.ssh/key >/dev/null 2>&1 || { echo "ANDITU_SSH_KEY is not a usable private key. Paste the whole private key file, from the BEGIN line to the END line, with no passphrase."; exit 1; }
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'EOF'
+          cd /opt/anditu/data/work
+          C=$(command -v claude || echo "$HOME/.local/bin/claude")
+          echo "=== setup"
+          /opt/anditu/reader/bin/pip show scrapling 2>/dev/null | grep -E "^Version"
+          "$C" mcp list 2>&1 </dev/null | grep -i scrapling
+          ls ~/.claude/skills
+          echo "rules in CLAUDE.md: $(grep -c '^<!-- anditu web -->' ~/.claude/CLAUDE.md)"
+          echo "disk free: $(df -h / | awk 'NR==2{print $4}')"
+          echo "=== Claude reads a public site"
+          timeout 300 "$C" -p "Read https://quiz.gm and its pricing page. In at most 8 short lines, say what the site offers and what it costs. Use only what those public pages say and mention nothing else." --allowedTools "mcp__ScraplingServer__make_request,mcp__ScraplingServer__browser_fetch_once" --disallowedTools "WebFetch,WebSearch,Bash,Read" --max-turns 12 --output-format stream-json --verbose </dev/null |
+          python3 -c '
+          import json, sys
+          for line in sys.stdin:
+              m = json.loads(line)
+              if m.get("type") == "assistant":
+                  for c in m["message"]["content"]:
+                      if c["type"] == "tool_use":
+                          i = c["input"]
+                          print("used", c["name"].replace("mcp__ScraplingServer__", ""), i.get("url", ""))
+              if m.get("type") == "result":
+                  print("--- answer"); print(m.get("result", "")[:1500])
+          '
+          EOF
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

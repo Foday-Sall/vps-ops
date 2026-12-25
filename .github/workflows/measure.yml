@@ -1,0 +1,118 @@
+name: Measure sizes
+# Prints only program sizes and memory use, never anything saved by the owner.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/measure.yml]
+permissions: {}
+concurrency:
+  group: anditu
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send it over SSH
+        env:
+          VPS_HOST: ${{ secrets.ANDITU_HOST }}
+          VPS_USER: ${{ secrets.ANDITU_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.ANDITU_SSH_KEY }}
+        run: |
+          [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
+          [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
+          install -m 700 -d ~/.ssh
+          # put a pasted key back into shape: a phone often loses its line breaks. Nothing from the key is printed
+          python3 - <<'PY'
+          import os, re, textwrap
+          raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
+          m = re.search(r"-*BEGIN ([A-Z0-9 ]*PRIVATE KEY)-*(.*?)-*END \1-*", raw, re.S)
+          print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
+          if m and ":" not in m[2]:
+              body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))
+              raw = f"-----BEGIN {m[1]}-----\n{body}\n-----END {m[1]}-----"
+          open(os.path.expanduser("~/.ssh/key"), "w").write(raw + "\n")
+          PY
+          chmod 600 ~/.ssh/key
+          ssh-keygen -y -P "" -f ~/.ssh/key >/dev/null 2>&1 || { echo "ANDITU_SSH_KEY is not a usable private key. Paste the whole private key file, from the BEGIN line to the END line, with no passphrase."; exit 1; }
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'EOF'
+          set -u
+          cd /opt/anditu
+          echo "== disk"
+          for p in . target reader camoufox data data/whatsapp data/anditu.db "$HOME/.cache/ms-playwright" "$HOME/.cache/camoufox" "$HOME/.local/share/claude"; do
+            [ -e "$p" ] && echo "$p $(sudo du -sh "$p" 2>/dev/null | cut -f1)"; done
+          ls -l --block-size=M *.jar target/*.jar 2>/dev/null | awk '{print "jar",$5,$NF}'
+          docker images --format 'image {{.Repository}} {{.Size}}' 2>/dev/null | head -3
+          echo "== server"; free -m | sed -n 1,3p; df -h / | tail -1
+          cat > /tmp/mem.py <<'M'
+          import subprocess, os, sys, time, json
+          def tree(root):
+              kids = {}
+              for p in os.listdir('/proc'):
+                  if p.isdigit():
+                      try: kids.setdefault(int(open(f'/proc/{p}/stat').read().rsplit(')',1)[1].split()[1]), []).append(int(p))
+                      except OSError: pass
+              out, todo = [], [root]
+              while todo:
+                  x = todo.pop(); out.append(x); todo += kids.get(x, [])
+              return out
+          def pss(pids):
+              total = 0
+              for p in pids:
+                  try:
+                      r = subprocess.run(['sudo','cat',f'/proc/{p}/smaps_rollup'], capture_output=True, text=True).stdout
+                      total += sum(int(l.split()[1]) for l in r.splitlines() if l.startswith('Pss:'))
+                  except (OSError, ValueError): pass
+              return total // 1024
+          M
+          echo "== running now (MB)"
+          python3 - <<'P'
+          import subprocess, sys; sys.path.insert(0,'/tmp'); from mem import *
+          def one(*a): return subprocess.run(a, capture_output=True, text=True).stdout.strip()
+          main = int(one('systemctl','show','-p','MainPID','--value','anditu') or 0)
+          if main:
+              print('anditu (java) alone', pss([main])); 
+              for c in tree(main)[1:]:
+                  name = open(f'/proc/{c}/comm').read().strip()
+                  print(' child', name, pss([c]))
+          ids = one('docker','top','anditu-gowa','-o','pid').split()[1:]
+          print('whatsapp bridge (gowa)', pss([int(i) for i in ids]))
+          P
+          echo "== browsers opening a test page (peak MB)"
+          cat > /tmp/br.py <<'B'
+          import sys, time
+          from scrapling.fetchers import StealthySession
+          with StealthySession(headless=True) as s:
+              s.fetch('https://example.com'); time.sleep(4)
+          B
+          cat > /tmp/peak.py <<'P'
+          import subprocess, sys, time, json; sys.path.insert(0,'/tmp'); from mem import *
+          def peak(p, seconds=90):
+              top, end = 0, time.time()+seconds
+              while p.poll() is None and time.time() < end:
+                  top = max(top, pss(tree(p.pid))); time.sleep(0.5)
+              return top, p.poll()
+          p = subprocess.Popen(['/opt/anditu/reader/bin/python','/tmp/br.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          top, code = peak(p); p.kill(); print('scrapling chromium', top, 'exit', code)
+          env = dict(os.environ, PATH='/opt/anditu/camoufox/node/bin:' + os.environ['PATH'])
+          p = subprocess.Popen(['/opt/anditu/camoufox/node_modules/.bin/camoufox-mcp-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True)
+          def send(m): p.stdin.write(json.dumps(dict(jsonrpc='2.0', **m))+'\n'); p.stdin.flush()
+          send(dict(id=1, method='initialize', params=dict(protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='m', version='1'))))
+          p.stdout.readline(); idle = pss(tree(p.pid))
+          send(dict(method='notifications/initialized'))
+          send(dict(id=2, method='tools/call', params=dict(name='browse', arguments=dict(url='https://example.com'))))
+          import select
+          top, end = 0, time.time()+60
+          while time.time() < end:
+              top = max(top, pss(tree(p.pid)))
+              if select.select([p.stdout],[],[],0.5)[0]:
+                  line = p.stdout.readline(); ok = '"isError":true' not in line; break
+          else: ok = False
+          print('camoufox server idle', idle); print('camoufox firefox', top, 'worked' if ok else 'failed')
+          for x in reversed(tree(p.pid)): subprocess.run(['kill','-9',str(x)], stderr=subprocess.DEVNULL)
+          P
+          timeout 200 python3 -c "import os,sys; exec(open('/tmp/peak.py').read())"
+          rm -f /tmp/mem.py /tmp/br.py /tmp/peak.py
+          EOF
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

@@ -76,7 +76,7 @@ jobs:
               for c in tree(main)[1:]:
                   name = open(f'/proc/{c}/comm').read().strip()
                   print(' child', name, pss([c]))
-          ids = one('docker','top','anditu-gowa','-o','pid').split()[1:]
+          ids = one('sudo','docker','top','anditu-gowa','-o','pid').split()[1:]
           print('whatsapp bridge (gowa)', pss([int(i) for i in ids]))
           P
           echo "== browsers opening a test page (peak MB)"
@@ -95,7 +95,7 @@ jobs:
               return top, p.poll()
           p = subprocess.Popen(['/opt/anditu/reader/bin/python','/tmp/br.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
           top, code = peak(p); p.kill(); print('scrapling chromium', top, 'exit', code)
-          env = dict(os.environ, PATH='/opt/anditu/camoufox/node/bin:' + os.environ['PATH'])
+          env = dict(os.environ, CAMOUFOX_INSTALL_DIR='/opt/anditu/camoufox/browser', PATH='/opt/anditu/camoufox/node/bin:' + os.environ['PATH'])
           p = subprocess.Popen(['/opt/anditu/camoufox/node_modules/.bin/camoufox-mcp-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True)
           def send(m): p.stdin.write(json.dumps(dict(jsonrpc='2.0', **m))+'\n'); p.stdin.flush()
           send(dict(id=1, method='initialize', params=dict(protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='m', version='1'))))

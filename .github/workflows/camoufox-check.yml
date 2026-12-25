@@ -43,11 +43,13 @@ jobs:
           let buf='';const send=o=>p.stdin.write(JSON.stringify({jsonrpc:'2.0',...o})+'\n');const t=Date.now();
           p.stdout.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const m=JSON.parse(buf.slice(0,i));buf=buf.slice(i+1);
           if(m.id===1){send({method:'notifications/initialized'});send({id:2,method:'tools/call',params:{name:'browse_sequence',arguments:{url:'https://example.com',headless:true,outputMode:'text',actions:[{type:'click',selector:'a'}]}}})}
-          if(m.id===2){const r=m.result||m.error;console.log('click test:',r.isError?'FAILED':'worked','in',Math.round((Date.now()-t)/1000),'s');console.log(JSON.stringify(r).slice(0,500));p.kill();process.exit()}}});
+          if(m.id===2){const r=m.result||m.error;console.log('click test:',r.isError?'FAILED':'worked','in',Math.round((Date.now()-t)/1000),'s');console.log(r.isError?String(r.content&&r.content[0].text).split("\n").filter(l=>/err/.test(l)).join("\n").slice(0,1500):"page read after click");p.kill();process.exit()}}});
           send({id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'x',version:'1'}}});
           JS
           timeout 200 camoufox/node/bin/node /tmp/click.js; rm /tmp/click.js
           free -m | awk 'NR==2{print "memory free: " $7 " MB"}'; df -h / | awk 'NR==2{print "disk free: " $4}'
+          echo "installer has library step: $(grep -c 'install-deps firefox' scripts/install.sh) at $(git log --format=%h -1)"
+          echo "missing libraries:"; LD_LIBRARY_PATH=camoufox/browser ldd camoufox/browser/libxul.so 2>&1 | grep "not found" | head -20
           curl -s localhost:8088/health
           EOF
           ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

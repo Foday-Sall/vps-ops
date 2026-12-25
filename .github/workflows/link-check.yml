@@ -50,6 +50,7 @@ jobs:
           echo "dashboard data without login: $(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$url/admin/api/state")"
           echo "local dashboard without password: $(curl -s -o /dev/null -w '%{http_code}' localhost:8088/admin/api/state)"
           sudo journalctl -u anditu --since "3 hours ago" -o short-iso --no-pager | grep -E "Started|Stopping|cloudflared|dashboard link|OutOfMemory" | sed -E 's#https://[^ ]+#[link]#g' | grep -oE "^[0-9T:+-]+|Started anditu.*|Started Anditu|Stopping|no dashboard link|dashboard link closed|OutOfMemory[A-Za-z]*" | paste -sd' '
-          free -m | awk '/Mem/{print "memory free MB: " $7}'
+          echo "email check decisions since the last update:"
+          sudo journalctl -u anditu --since "$(systemctl show anditu -p ActiveEnterTimestamp --value | cut -d" " -f2-3)" --no-pager | grep -oE "link login: [a-z_]+" | sort | uniq -c
           EOF
           ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh

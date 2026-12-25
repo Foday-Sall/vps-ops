@@ -49,6 +49,10 @@ jobs:
           for f in recent:
               lines = [json.loads(l) for l in open(f)]
               print("session file changed", int(os.path.getmtime(f)) % 86400 // 3600, "h", int(os.path.getmtime(f)) % 3600 // 60, "m UTC; api errors:", sum(1 for m in lines if m.get("isApiErrorMessage")))
+          print("=== contacts")
+          for i, (n, i_, o) in enumerate(db.execute("select count(*), sum(direction='in'), sum(direction='out') from messages where role in ('guest','reply','stranger') and ts > datetime('now','-1 hour') group by channel, chat_id")): print("contact", i + 1, "last hour: they sent", i_, "bot answered", o)
+          try: print("replies to contacts paused by stop:", db.execute("select value from kv where key='paused'").fetchone())
+          except Exception as e: print("tables:", [r[0] for r in db.execute("select name from sqlite_master where type='table'")])
           print("waiting in line now:", db.execute("select count(*) from queue where status='pending'").fetchone()[0])
           print("=== commands Claude used lately: program names only")
           files = sorted(glob.glob("/home/*/.claude/projects/*anditu*/*.jsonl"), key=os.path.getmtime)[-3:]

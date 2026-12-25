@@ -39,7 +39,7 @@ jobs:
           import sqlite3, glob, os, json, re
           db = sqlite3.connect("file:data/anditu.db?mode=ro", uri=True)
           print("=== last messages: time (UTC), who, direction. No text")
-          for r in db.execute("select ts, role, dir from messages order by id desc limit 16").fetchall()[::-1]: print(*r)
+          for r in db.execute("select ts, role, direction from messages order by id desc limit 16").fetchall()[::-1]: print(*r)
           print("waiting in line now:", db.execute("select count(*) from queue where status='pending'").fetchone()[0])
           print("=== commands Claude used lately: program names only")
           files = sorted(glob.glob("/home/*/.claude/projects/*anditu*/*.jsonl"), key=os.path.getmtime)[-3:]

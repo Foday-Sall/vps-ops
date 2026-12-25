@@ -45,6 +45,8 @@ jobs:
           echo "Server: $PRETTY_NAME, $(nproc) CPUs, $(free -h | awk '/Mem/{print $2}') memory"
           df -h / | tail -1
           sudo -n true || { echo "This user cannot use sudo without a password."; exit 1; }
+          # 4 GB of memory: six Claude programs at once, one of them always for the owner
+          [ ! -e /opt/anditu/.env ] || sed -i 's/^ANDITU_MAX_LIVE=3$/ANDITU_MAX_LIVE=6/' /opt/anditu/.env
           curl -fsSL https://raw.githubusercontent.com/Foday-Sall/anditu/main/scripts/install.sh -o /tmp/anditu-install.sh
           bash /tmp/anditu-install.sh 2>&1 | sed -u 's/^Dashboard password:.*/Dashboard password: hidden, it is in \/opt\/anditu\/.env/'
           echo "--- checks"
@@ -53,6 +55,7 @@ jobs:
           sudo docker ps --format '{{.Names}} {{.Status}}'
           curl -s localhost:8088/icons.js | grep -c "const TABS" || true
           "$HOME/.local/bin/claude" --version || claude --version
+          grep "^ANDITU_MAX_LIVE=" /opt/anditu/.env || true
           echo "--- recent trouble (service events only, never chat text)"
           sudo journalctl -u anditu --since "4 hours ago" -o short-iso --no-pager | grep -oE "^[0-9T:+-]+|Started Anditu|Stopping Anditu|Main process exited.*|Scheduled restart|OutOfMemoryError|approval not given: [A-Za-z]+|turn failed: [A-Za-z.]+|gate error" | paste -sd' ' | grep -oE "[0-9T:+-]{19}[^ ]* (Started Anditu|Stopping Anditu|Main process exited[^0-9]*|Scheduled restart|OutOfMemoryError|approval not given: [A-Za-z]+|turn failed: [A-Za-z.]+|gate error)" | tail -30 || true
           curl -s -o /dev/null -w "gate without secret answers %{http_code}\n" -X POST -H "Content-Type: application/json" -d "{}" localhost:8088/hook/pretool

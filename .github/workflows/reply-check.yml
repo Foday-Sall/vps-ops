@@ -40,6 +40,15 @@ jobs:
           db = sqlite3.connect("file:data/anditu.db?mode=ro", uri=True)
           print("=== last messages: time (UTC), who, direction. No text")
           for r in db.execute("select ts, role, direction from messages order by id desc limit 16").fetchall()[::-1]: print(*r)
+          print("=== kind of the last replies: time, length, what it is about. No text")
+          kinds = {"error": r"^Error:", "claude limit": r"(?i)(usage|session|weekly|hit your) limit|limit.{0,20}reset", "sign in": r"(?i)/login|log ?in to claude|invalid api key|authentication", "mentions permission": r"(?i)permission|allow|approv", "no reply": r"^\(no reply\)"}
+          for ts, role, text in db.execute("select ts, role, text from messages where direction='out' order by id desc limit 10").fetchall()[::-1]:
+              print(ts[11:], role, len(text), [k for k, p in kinds.items() if re.search(p, text)])
+          print("always-allowed entries:", db.execute("select count(*) from allowed").fetchone()[0])
+          recent = sorted(glob.glob("/home/*/.claude/projects/*/*.jsonl"), key=os.path.getmtime)[-4:]
+          for f in recent:
+              lines = [json.loads(l) for l in open(f)]
+              print("session file changed", int(os.path.getmtime(f)) % 86400 // 3600, "h", int(os.path.getmtime(f)) % 3600 // 60, "m UTC; api errors:", sum(1 for m in lines if m.get("isApiErrorMessage")))
           print("waiting in line now:", db.execute("select count(*) from queue where status='pending'").fetchone()[0])
           print("=== commands Claude used lately: program names only")
           files = sorted(glob.glob("/home/*/.claude/projects/*anditu*/*.jsonl"), key=os.path.getmtime)[-3:]

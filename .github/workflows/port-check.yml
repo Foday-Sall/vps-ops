@@ -1,0 +1,65 @@
+name: Port check
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: anditu
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check which ports the internet can reach
+        env:
+          VPS_HOST: ${{ secrets.ANDITU_HOST }}
+          VPS_USER: ${{ secrets.ANDITU_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.ANDITU_SSH_KEY }}
+        run: |
+          [ -n "$VPS_HOST" ] || { echo "The ANDITU_HOST secret is missing."; exit 1; }
+          [ -n "$VPS_SSH_KEY" ] || { echo "The ANDITU_SSH_KEY secret is missing."; exit 1; }
+          install -m 700 -d ~/.ssh
+          # put a pasted key back into shape: a phone often loses its line breaks. Nothing from the key is printed
+          python3 - <<'PY'
+          import os, re, textwrap
+          raw = os.environ["VPS_SSH_KEY"].replace("\r", "").replace("\\n", "\n").strip()
+          m = re.search(r"-*BEGIN ([A-Z0-9 ]*PRIVATE KEY)-*(.*?)-*END \1-*", raw, re.S)
+          print(f"Key shape: {len(raw.splitlines())} lines, {len(raw)} characters, BEGIN line: {'-----BEGIN' in raw}, END line: {'-----END' in raw}")
+          if m and ":" not in m[2]:
+              body = "\n".join(textwrap.wrap("".join(m[2].split()), 70))
+              raw = f"-----BEGIN {m[1]}-----\n{body}\n-----END {m[1]}-----"
+          open(os.path.expanduser("~/.ssh/key"), "w").write(raw + "\n")
+          PY
+          chmod 600 ~/.ssh/key
+          ssh-keygen -y -P "" -f ~/.ssh/key >/dev/null 2>&1 || { echo "ANDITU_SSH_KEY is not a usable private key. Paste the whole private key file, from the BEGIN line to the END line, with no passphrase."; exit 1; }
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > remote.sh <<'EOF'
+          sudo -n ss -Hltnp | python3 -c '
+          import re, sys
+          for line in sys.stdin:
+              f = line.split()
+              host, port = f[3].rsplit(":", 1)
+              local = host.startswith("127.") or host in ("[::1]", "[::ffff:127.0.0.1]")
+              name = re.search(r"\"([^\"]+)\"", line)
+              print(port, "inside-only" if local else "all-addresses", name.group(1) if name else "?")
+          ' | sort -un
+          EOF
+          ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'bash -s' < remote.sh > ports.txt
+          echo "=== programs listening on the server"; cat ports.txt
+          echo "=== what the internet can reach"
+          python3 - <<'PY'
+          import os, socket
+          from concurrent.futures import ThreadPoolExecutor
+          host = os.environ["VPS_HOST"]
+          listening = {int(l.split()[0]) for l in open("ports.txt")}
+          def reach(port):
+              try:
+                  socket.create_connection((host, port), 4).close()
+                  return port
+              except OSError:
+                  return None
+          ports = sorted(set(range(1, 10001)) | listening)
+          with ThreadPoolExecutor(400) as pool:
+              found = [p for p in pool.map(reach, ports) if p]
+          print("checked", len(ports), "ports, reachable:", found)
+          print("dashboard 8088:", "OPEN" if 8088 in found else "closed")
+          PY

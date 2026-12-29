@@ -18,9 +18,7 @@ jobs:
           GOOGLE_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           STRIPE_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
         run: |
-          for v in GOOGLE_ID GOOGLE_SECRET STRIPE_KEY; do
-            [ -n "${!v}" ] || { echo "Missing a secret. Add GOOGLE_WEB_CLIENT_ID, GOOGLE_CLIENT_SECRET and STRIPE_SECRET_KEY."; exit 1; }
-          done
+          [ -n "$STRIPE_KEY" ] || { echo "Missing the STRIPE_SECRET_KEY secret."; exit 1; }
           install -m 700 -d ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/key && chmod 600 ~/.ssh/key
           ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
@@ -35,9 +33,11 @@ jobs:
               print(message)
               sys.exit(1)
 
-          if not re.fullmatch(r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", gid):
+          if bool(gid) != bool(gsecret):
+              stop("Add both Google secrets, or neither. Nothing changed.")
+          if gid and not re.fullmatch(r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", gid):
               stop("GOOGLE_WEB_CLIENT_ID does not look like a client ID. Nothing changed.")
-          if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", gsecret):
+          if gsecret and not re.fullmatch(r"[A-Za-z0-9_-]{20,}", gsecret):
               stop("GOOGLE_CLIENT_SECRET does not look like a client secret. Nothing changed.")
           if not re.fullmatch(r"(sk|rk)_test_[A-Za-z0-9]{20,}", key):
               stop("STRIPE_SECRET_KEY must be a TEST key (sk_test_). Nothing changed.")
@@ -55,7 +55,9 @@ jobs:
 
           lines = open(ENV).read().splitlines()
           current = dict(l.split("=", 1) for l in lines if "=" in l)
-          values = {"GOOGLE_WEB_CLIENT_ID": gid, "GOOGLE_CLIENT_SECRET": gsecret, "STRIPE_SECRET_KEY": key}
+          values = {"STRIPE_SECRET_KEY": key}
+          if gid:
+              values.update({"GOOGLE_WEB_CLIENT_ID": gid, "GOOGLE_CLIENT_SECRET": gsecret})
 
           exists = any(h["url"] == HOOK for h in stripe("webhook_endpoints?limit=100")["data"])
           if exists and not current.get("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_"):

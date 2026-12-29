@@ -1,0 +1,93 @@
+name: 2Rays keys
+# Copies the Google and Stripe test keys from this repo's secrets to the 2Rays server.
+# This repo's logs are public: nothing printed here may be a secret.
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  group: 2rays-keys
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          GOOGLE_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          GOOGLE_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          STRIPE_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+        run: |
+          for v in GOOGLE_ID GOOGLE_SECRET STRIPE_KEY; do
+            [ -n "${!v}" ] || { echo "Missing a secret. Add GOOGLE_WEB_CLIENT_ID, GOOGLE_CLIENT_SECRET and STRIPE_SECRET_KEY."; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/key && chmod 600 ~/.ssh/key
+          ssh-keyscan -T 15 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > keys.py <<'EOF'
+          import base64, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
+
+          ENV = "/etc/2rays.env"
+          HOOK = "https://api.2raysremit.com/webhooks/stripe"
+          gid, gsecret, key = (sys.stdin.readline().strip() for _ in range(3))
+
+          def stop(message):
+              print(message)
+              sys.exit(1)
+
+          if not re.fullmatch(r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", gid):
+              stop("GOOGLE_WEB_CLIENT_ID does not look like a client ID. Nothing changed.")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", gsecret):
+              stop("GOOGLE_CLIENT_SECRET does not look like a client secret. Nothing changed.")
+          if not re.fullmatch(r"(sk|rk)_test_[A-Za-z0-9]{20,}", key):
+              stop("STRIPE_SECRET_KEY must be a TEST key (sk_test_). Nothing changed.")
+          if "_test_51Uop3VCYxmHmwnh" not in key:
+              stop("That Stripe key is from another sandbox than the app's publishable key. Nothing changed.")
+
+          def stripe(path, data=None):
+              auth = base64.b64encode((key + ":").encode()).decode()
+              body = urllib.parse.urlencode(data).encode() if data else None
+              req = urllib.request.Request("https://api.stripe.com/v1/" + path, body, {"Authorization": "Basic " + auth})
+              try:
+                  return json.load(urllib.request.urlopen(req, timeout=20))
+              except urllib.error.HTTPError as e:
+                  stop(f"Stripe said no ({e.code}). Check the secret key. Nothing changed.")
+
+          lines = open(ENV).read().splitlines()
+          current = dict(l.split("=", 1) for l in lines if "=" in l)
+          values = {"GOOGLE_WEB_CLIENT_ID": gid, "GOOGLE_CLIENT_SECRET": gsecret, "STRIPE_SECRET_KEY": key}
+
+          exists = any(h["url"] == HOOK for h in stripe("webhook_endpoints?limit=100")["data"])
+          if exists and not current.get("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_"):
+              stop("Stripe already has a webhook for this address, but the server does not have its secret. Delete it on Stripe's Webhooks page, then run again.")
+          if not exists:
+              hook = stripe("webhook_endpoints", {"url": HOOK, "enabled_events[]": "payment_intent.succeeded"})
+              values["STRIPE_WEBHOOK_SECRET"] = hook["secret"]
+              print("Stripe webhook created.")
+
+          backup = "/var/backups/2rays/2rays.env.before-keys"
+          os.makedirs("/var/backups/2rays", exist_ok=True)
+          shutil.copy(ENV, backup)
+          os.chmod(backup, 0o600)
+          out = [l for l in lines if l.split("=", 1)[0] not in values] + [f"{k}={v}" for k, v in values.items()]
+          with open(ENV, "w") as f:
+              f.write("\n".join(out) + "\n")
+
+          def healthy():
+              for _ in range(20):
+                  try:
+                      urllib.request.urlopen("http://127.0.0.1:3000/health", timeout=3)
+                      return True
+                  except Exception:
+                      time.sleep(1)
+              return False
+
+          subprocess.run(["systemctl", "restart", "2rays"], check=True)
+          if not healthy():
+              shutil.copy(backup, ENV)
+              subprocess.run(["systemctl", "restart", "2rays"])
+              stop("The server did not start with the new keys. Old keys put back.")
+          print("Done: keys saved and the server is healthy.")
+          EOF
+          scp -q -i ~/.ssh/key -o BatchMode=yes keys.py "$VPS_USER@$VPS_HOST:/tmp/2rays-keys.py"
+          printf '%s\n' "$GOOGLE_ID" "$GOOGLE_SECRET" "$STRIPE_KEY" | ssh -i ~/.ssh/key -o BatchMode=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" 'sudo python3 /tmp/2rays-keys.py; code=$?; rm -f /tmp/2rays-keys.py; exit $code'
